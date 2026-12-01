@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { Button, PasswordInput, Stack, Text, TextInput } from '@mantine/core';
+import { Alert, Button, PasswordInput, Stack, Text, TextInput } from '@mantine/core';
 import { api } from '../api.js';
 import ErroAlert from './ErroAlert.jsx';
 
-export default function EtapaSenha({ onSucesso }) {
+export default function EtapaSenha({ onSucesso, aviso }) {
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
   const [erro, setErro] = useState(null);
@@ -14,9 +14,9 @@ export default function EtapaSenha({ onSucesso }) {
     setErro(null);
     setCarregando(true);
     try {
-      const resposta = await api.login(email.trim(), senha);
+      const usuario = await api.login(email.trim(), senha);
       setSenha('');
-      onSucesso(resposta, email.trim());
+      onSucesso(usuario);
     } catch (err) {
       setErro(err);
     } finally {
@@ -27,8 +27,13 @@ export default function EtapaSenha({ onSucesso }) {
   return (
     <form onSubmit={enviar}>
       <Stack gap="md">
+        {aviso && (
+          <Alert color="green" variant="light">
+            {aviso}
+          </Alert>
+        )}
         <Text size="sm" c="dimmed">
-          Informe seu email e sua senha. Se estiverem corretos, enviaremos um código de 6 dígitos para o seu email.
+          Entre com o seu email e a sua senha.
         </Text>
         <TextInput
           label="Email"
@@ -48,7 +53,7 @@ export default function EtapaSenha({ onSucesso }) {
         />
         <ErroAlert erro={erro} />
         <Button type="submit" loading={carregando} fullWidth>
-          Enviar código por email
+          Entrar
         </Button>
       </Stack>
     </form>

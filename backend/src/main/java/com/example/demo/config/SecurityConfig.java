@@ -1,27 +1,41 @@
 package com.example.demo.config;
 
+import java.util.Arrays;
+import java.util.List;
+
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.convert.converter.Converter;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.authentication.AbstractAuthenticationToken;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
-import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
+import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.context.SecurityContextHolderFilter;
-import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
-import org.springframework.security.web.csrf.CsrfException;
-import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
+import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.web.filter.CorsFilter;
 
+import com.example.demo.models.entity.Papel;
 import com.example.demo.security.JsonErro;
 import com.example.demo.security.RateLimitFilter;
+import com.example.demo.security.UsuarioPrincipal;
 
 /**
- * Autenticação por SESSÃO (cookie HttpOnly) com 2º fator por email.
- * Não usa Basic, Bearer/JWT, OAuth2 nem API Key.
+ * API stateless: cada requisição traz o access token JWT em "Authorization: Bearer ...".
+ * Sem sessão e sem cookie de autenticação, por isso não há CSRF a proteger.
  */
 @Configuration
 @EnableWebSecurity
@@ -32,6 +46,22 @@ public class SecurityConfig {
 		return new BCryptPasswordEncoder(12);
 	}
 
+	/** Só as origens listadas em CORS_ORIGINS (o front) podem chamar a API pelo navegador. */
+	@Bean
+	public CorsConfigurationSource corsConfigurationSource(
+			@Value("${app.cors.origens:http://localhost:5173}") String origens) {
+		CorsConfiguration cfg = new CorsConfiguration();
+		cfg.setAllowedOrigins(Arrays.stream(origens.split(",")).map(String::trim).filter(o -> !o.isEmpty()).toList());
+		cfg.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
+		cfg.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept"));
+		cfg.setExposedHeaders(List.of("Retry-After"));
+		cfg.setAllowCredentials(false);
+		cfg.setMaxAge(3600L);
+		UrlBasedCorsConfigurationSource fonte = new UrlBasedCorsConfigurationSource();
+		fonte.registerCorsConfiguration("/**", cfg);
+		return fonte;
+	}
+
 	@Bean
 	public SecurityFilterChain filterChain(HttpSecurity http,
 			@Value("${app.ratelimit.auth-por-minuto:10}") int authPorMinuto,
@@ -39,26 +69,46 @@ public class SecurityConfig {
 
 		RateLimitFilter rateLimit = new RateLimitFilter(authPorMinuto, geralPorMinuto);
 
+		// 401: token ausente, inválido ou expirado
+		AuthenticationEntryPoint semAutenticacao = (req, res, ex) -> JsonErro.escrever(res, 401, "Unauthorized",
+				"Autenticação necessária. Faça login em POST /auth/login e envie o header Authorization: Bearer <token>.");
+		// 403: autenticado, mas sem permissão
+		AccessDeniedHandler semPermissao = (req, res, ex) -> JsonErro.escrever(res, 403, "Forbidden",
+				"Acesso negado: seu perfil não tem permissão para este recurso.");
+
+		// Converte o JWT validado em um usuário autenticado (mesmo UsuarioPrincipal usado nos controllers)
+		Converter<Jwt, AbstractAuthenticationToken> conversor = jwt -> {
+			try {
+				Papel papel = Papel.valueOf(jwt.getClaimAsString("papel"));
+				UsuarioPrincipal principal = new UsuarioPrincipal(Long.valueOf(jwt.getSubject()),
+						jwt.getClaimAsString("email"), jwt.getClaimAsString("nome"), papel,
+						jwt.getClaimAsString("matricula"));
+				return UsernamePasswordAuthenticationToken.authenticated(principal, jwt,
+						List.of(new SimpleGrantedAuthority("ROLE_" + papel.name())));
+			} catch (RuntimeException e) {
+				throw new InvalidBearerTokenException("Token com dados inválidos.", e);
+			}
+		};
+
 		http
-			// CSRF: cookie XSRF-TOKEN legível pelo cliente + header X-XSRF-TOKEN
-			.csrf(csrf -> csrf
-				.csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())
-				.csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler()))
+			.cors(Customizer.withDefaults())
+			.csrf(AbstractHttpConfigurer::disable)
 			.httpBasic(AbstractHttpConfigurer::disable)
 			.formLogin(AbstractHttpConfigurer::disable)
-			.sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
-			.addFilterBefore(rateLimit, SecurityContextHolderFilter.class)
+			.logout(AbstractHttpConfigurer::disable)
+			.sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+			.addFilterAfter(rateLimit, CorsFilter.class)
 
 			.authorizeHttpRequests(auth -> auth
-				// públicos (fluxo de login em 2 etapas)
-				.requestMatchers("/auth/csrf", "/auth/login", "/auth/verificar-2fa", "/auth/reenviar-codigo")
-					.permitAll()
-				.requestMatchers("/auth/logout", "/auth/me").authenticated()
+				// públicos: login, renovação e logout (este recebe o refresh token no corpo)
+				.requestMatchers("/auth/login", "/auth/refresh", "/auth/logout").permitAll()
+				.requestMatchers("/auth/me").authenticated()
 
 				// gestão de contas: só ADMIN
 				.requestMatchers("/usuarios/**").hasRole("ADMIN")
 
 				// integração com API externa
+				.requestMatchers(HttpMethod.GET, "/integracao/provas/**").hasAnyRole("ADMIN", "PROFESSOR", "ALUNO")
 				.requestMatchers("/integracao/**").hasAnyRole("ADMIN", "PROFESSOR")
 
 				// alunos
@@ -76,27 +126,13 @@ public class SecurityConfig {
 
 				.anyRequest().authenticated())
 
+			.oauth2ResourceServer(o -> o
+				.jwt(j -> j.jwtAuthenticationConverter(conversor))
+				.authenticationEntryPoint(semAutenticacao)
+				.accessDeniedHandler(semPermissao))
 			.exceptionHandling(e -> e
-				// 401: sem sessão autenticada
-				.authenticationEntryPoint((req, res, ex) -> JsonErro.escrever(res, 401, "Unauthorized",
-						"Autenticação necessária. Faça login em POST /auth/login e confirme o código enviado por email."))
-				// 403: autenticado, mas sem permissão (ou CSRF inválido)
-				.accessDeniedHandler((req, res, ex) -> {
-					if (ex instanceof CsrfException) {
-						JsonErro.escrever(res, 403, "Forbidden",
-								"Token CSRF ausente ou inválido. Obtenha em GET /auth/csrf e envie no header X-XSRF-TOKEN.");
-					} else {
-						JsonErro.escrever(res, 403, "Forbidden",
-								"Acesso negado: seu perfil não tem permissão para este recurso.");
-					}
-				}))
-
-			.logout(l -> l
-				.logoutUrl("/auth/logout")
-				.invalidateHttpSession(true)
-				.clearAuthentication(true)
-				.deleteCookies("SESSION")
-				.logoutSuccessHandler((req, res, auth) -> JsonErro.mensagem(res, 200, "Logout realizado com sucesso.")));
+				.authenticationEntryPoint(semAutenticacao)
+				.accessDeniedHandler(semPermissao));
 
 		return http.build();
 	}

@@ -17,8 +17,8 @@ function valoresIniciais(cfg, registro) {
   return v;
 }
 
-function montarPayload(cfg, valores) {
-  const corpo = {};
+function montarPayload(cfg, valores, contexto) {
+  const corpo = { ...(cfg.extraPayload ? cfg.extraPayload(contexto) : {}) };
   for (const c of cfg.campos) {
     if (c.visivel && !c.visivel(valores)) continue;
     let v = valores[c.nome];
@@ -62,7 +62,8 @@ function Campo({ c, valores, contexto, onChange }) {
   );
 }
 
-export default function Recurso({ cfg, lista, contexto, onMudou }) {
+export default function Recurso({ cfg, lista, contexto, onMudou, acoes = [] }) {
+  const [busca, setBusca] = useState('');
   const fem = !!cfg.feminino;
   const o = fem ? 'a' : 'o';
   const Nome = `${cfg.singular[0].toUpperCase()}${cfg.singular.slice(1)}`;
@@ -72,6 +73,11 @@ export default function Recurso({ cfg, lista, contexto, onMudou }) {
   const [erro, setErro] = useState(null);
   const [aviso, setAviso] = useState(null);
   const [salvando, setSalvando] = useState(false);
+
+  const termo = busca.trim().toLowerCase();
+  const visiveis = termo
+    ? lista.filter((r) => cfg.colunas.map(([, fn]) => String(fn(r) ?? '')).join(' ').toLowerCase().includes(termo))
+    : lista;
 
   function abrir(registro) {
     setEditando(registro);
@@ -90,7 +96,7 @@ export default function Recurso({ cfg, lista, contexto, onMudou }) {
     setErro(null);
     setSalvando(true);
     try {
-      const corpo = montarPayload(cfg, valores);
+      const corpo = montarPayload(cfg, valores, contexto);
       if (editando) await api.editar(`${cfg.base}/${cfg.chave(editando)}`, corpo);
       else await api.criar(cfg.base, corpo);
       setAberto(false);
@@ -117,8 +123,16 @@ export default function Recurso({ cfg, lista, contexto, onMudou }) {
   return (
     <Stack gap="sm">
       <Group justify="space-between">
+        <TextInput
+          size="xs"
+          placeholder="Buscar..."
+          aria-label="Buscar"
+          value={busca}
+          onChange={(e) => setBusca(e.currentTarget.value)}
+          w={{ base: 140, sm: 260 }}
+        />
         <Text size="sm" c="dimmed">
-          {lista.length} registro(s)
+          {visiveis.length} de {lista.length} registro(s)
         </Text>
         <Button size="xs" onClick={() => abrir(null)}>
           {fem ? 'Nova' : 'Novo'} {cfg.singular}
@@ -142,7 +156,7 @@ export default function Recurso({ cfg, lista, contexto, onMudou }) {
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {lista.length === 0 && (
+            {visiveis.length === 0 && (
               <Table.Tr>
                 <Table.Td colSpan={cfg.colunas.length + 1}>
                   <Text size="sm" c="dimmed" ta="center">
@@ -151,13 +165,18 @@ export default function Recurso({ cfg, lista, contexto, onMudou }) {
                 </Table.Td>
               </Table.Tr>
             )}
-            {lista.map((r) => (
+            {visiveis.map((r) => (
               <Table.Tr key={cfg.chave(r)}>
                 {cfg.colunas.map(([rotulo, fn]) => (
                   <Table.Td key={rotulo}>{fn(r)}</Table.Td>
                 ))}
                 <Table.Td>
                   <Group gap={4} wrap="nowrap" justify="flex-end">
+                    {acoes.map((a) => (
+                      <Button key={a.rotulo} size="compact-xs" variant="subtle" color="gray" onClick={() => a.onClick(r)}>
+                        {a.rotulo}
+                      </Button>
+                    ))}
                     {cfg.editavel && (
                       <Button size="compact-xs" variant="subtle" onClick={() => abrir(r)}>
                         Editar

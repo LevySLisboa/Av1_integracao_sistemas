@@ -28,7 +28,7 @@ export default function TesteEndpoints() {
           Testar endpoints protegidos
         </Text>
         <Text size="xs" c="dimmed" mb="sm">
-          Cada botão faz um GET usando só o cookie de sessão. O que o seu perfil não pode acessar volta como 403.
+          Cada botão faz um GET usando o seu token JWT. O que o seu perfil não pode acessar volta como 403.
         </Text>
         <SimpleGrid cols={{ base: 1, xs: 2 }} spacing="xs">
           {ENDPOINTS.map((e) => (

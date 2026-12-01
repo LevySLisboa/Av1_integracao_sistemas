@@ -1,0 +1,20 @@
+# Segredos (NUNCA commitar). Os arquivos .env.example continuam versionados.
+.env
+**/.env
+!.env.example
+!**/.env.example
+
+# Build e dependências
+**/target/
+**/node_modules/
+**/dist/
+
+# IDEs / sistema
+.idea/
+.vscode/
+.settings/
+.classpath
+.project
+.factorypath
+.DS_Store
+*.log

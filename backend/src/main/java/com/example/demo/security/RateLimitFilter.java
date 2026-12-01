@@ -16,8 +16,7 @@ import jakarta.servlet.http.HttpServletResponse;
  */
 public class RateLimitFilter extends OncePerRequestFilter {
 
-	private static final Set<String> CAMINHOS_SENSIVEIS = Set.of("/auth/login", "/auth/verificar-2fa",
-			"/auth/reenviar-codigo");
+	private static final Set<String> CAMINHOS_SENSIVEIS = Set.of("/auth/login", "/auth/refresh");
 
 	private final LimitadorDeRequisicoes limitadorAuth;
 	private final LimitadorDeRequisicoes limitadorGeral;

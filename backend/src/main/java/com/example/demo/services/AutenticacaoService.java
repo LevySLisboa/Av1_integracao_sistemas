@@ -1,206 +1,124 @@
 package com.example.demo.services;
 
 import java.time.Instant;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
-import org.springframework.security.core.context.SecurityContext;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
-import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.stereotype.Service;
 
-import com.example.demo.dto.CodigoRequest;
 import com.example.demo.dto.LoginRequest;
+import com.example.demo.dto.TokenResponse;
+import com.example.demo.dto.UsuarioResponse;
 import com.example.demo.exception.MuitasTentativasException;
 import com.example.demo.exception.NaoAutenticadoException;
+import com.example.demo.exception.RequisicaoInvalidaException;
 import com.example.demo.models.entity.Usuario;
 import com.example.demo.models.repository.Usuarios;
-import com.example.demo.security.Mascara;
-import com.example.demo.security.UsuarioPrincipal;
-import com.example.demo.services.CodigoVerificacaoService.Resultado;
-import com.example.demo.services.email.EmailService;
 
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import jakarta.servlet.http.HttpSession;
-
-/**
- * Fluxo de login em duas etapas, baseado em sessão:
- *  1) login (email+senha)  -> sessão "pré-autenticada" + código por email
- *  2) verificar-2fa        -> sessão promovida a autenticada
- */
+/** Login (email + senha) -> access token JWT + refresh token. Também renova e encerra a sessão. */
 @Service
 public class AutenticacaoService {
-
-	static final String ATTR_PRE_AUTH_USUARIO = "PRE_AUTH_USUARIO_ID";
-	static final String ATTR_PRE_AUTH_ATE = "PRE_AUTH_ATE_MS";
 
 	private static final String MSG_CREDENCIAIS = "Credenciais inválidas.";
 
 	private final Usuarios usuarios;
-	private final CodigoVerificacaoService codigos;
-	private final EmailService email;
 	private final PasswordEncoder encoder;
-	private final SecurityContextRepository contextRepository = new HttpSessionSecurityContextRepository();
+	private final JwtService jwt;
+	private final RefreshTokenService refreshTokens;
+	private final EventoService eventos;
 	private final String hashFicticio;
 	private final int maxFalhas;
 	private final long bloqueioMinutos;
 
-	public AutenticacaoService(Usuarios usuarios, CodigoVerificacaoService codigos, EmailService email,
-			PasswordEncoder encoder, @Value("${app.auth.max-falhas-login:5}") int maxFalhas,
+	public AutenticacaoService(Usuarios usuarios, PasswordEncoder encoder, JwtService jwt,
+			RefreshTokenService refreshTokens, EventoService eventos,
+			@Value("${app.auth.max-falhas-login:5}") int maxFalhas,
 			@Value("${app.auth.bloqueio-minutos:15}") long bloqueioMinutos) {
 		this.usuarios = usuarios;
-		this.codigos = codigos;
-		this.email = email;
 		this.encoder = encoder;
+		this.jwt = jwt;
+		this.refreshTokens = refreshTokens;
+		this.eventos = eventos;
 		this.maxFalhas = maxFalhas;
 		this.bloqueioMinutos = bloqueioMinutos;
-		// usado para gastar o mesmo tempo de BCrypt quando o email não existe (evita enumeração por tempo)
+		// gasta o mesmo tempo de BCrypt quando o email não existe (evita enumeração por tempo de resposta)
 		this.hashFicticio = encoder.encode("senha-ficticia-para-equalizar-tempo");
 	}
 
-	// ---------------------------------------------------------------- etapa 1
-	public Map<String, Object> iniciarLogin(LoginRequest req, HttpServletRequest request) {
-		String emailNormalizado = req.email().trim().toLowerCase();
-		Usuario u = usuarios.findByEmail(emailNormalizado).orElse(null);
+	public TokenResponse login(LoginRequest req) {
+		Usuario u = usuarios.findByEmail(req.email().trim().toLowerCase()).orElse(null);
 
 		if (u == null) {
 			encoder.matches(req.senha(), hashFicticio);
+			eventos.loginFalha(req.email(), "email desconhecido");
 			throw new NaoAutenticadoException(MSG_CREDENCIAIS);
 		}
 		if (u.getBloqueadoAte() != null && u.getBloqueadoAte().isAfter(Instant.now())) {
-			throw new MuitasTentativasException("Conta temporariamente bloqueada por excesso de tentativas. Tente novamente mais tarde.");
+			eventos.loginFalha(u.getEmail(), "conta bloqueada");
+			throw new MuitasTentativasException(
+					"Conta temporariamente bloqueada por excesso de tentativas. Tente novamente mais tarde.");
 		}
 		if (!encoder.matches(req.senha(), u.getSenhaHash())) {
-			registrarFalha(u);
+			boolean bloqueou = registrarFalha(u);
+			eventos.loginFalha(u.getEmail(), "senha incorreta");
+			if (bloqueou) {
+				eventos.contaBloqueada(u.getEmail());
+			}
 			throw new NaoAutenticadoException(MSG_CREDENCIAIS);
 		}
 
 		u.setTentativasFalhas(0);
 		u.setBloqueadoAte(null);
-		usuarios.save(u);
-
-		// descarta qualquer sessão anterior e abre uma nova (pré-autenticada, sem acesso)
-		HttpSession antiga = request.getSession(false);
-		if (antiga != null) {
-			antiga.invalidate();
-		}
-		HttpSession sessao = request.getSession(true);
-
-		enviarCodigo(u);
-
-		sessao.setAttribute(ATTR_PRE_AUTH_USUARIO, u.getId());
-		sessao.setAttribute(ATTR_PRE_AUTH_ATE, System.currentTimeMillis() + codigos.getTtlSegundos() * 1000);
-
-		return respostaCodigoEnviado(u);
-	}
-
-	// ---------------------------------------------------------------- etapa 2
-	public Map<String, Object> verificarCodigo(CodigoRequest req, HttpServletRequest request,
-			HttpServletResponse response) {
-
-		HttpSession sessao = request.getSession(false);
-		Usuario u = usuarioPreAutenticado(sessao);
-
-		Resultado r = codigos.validar(u.getId(), req.codigo());
-		switch (r) {
-		case OK -> {
-		}
-		case INVALIDO -> throw new NaoAutenticadoException("Código inválido.");
-		case EXPIRADO_OU_INEXISTENTE -> {
-			sessao.invalidate();
-			throw new NaoAutenticadoException("Código expirado. Faça login novamente.");
-		}
-		case TENTATIVAS_ESGOTADAS -> {
-			sessao.invalidate();
-			throw new NaoAutenticadoException("Número máximo de tentativas excedido. Faça login novamente.");
-		}
-		}
-
-		// Sucesso: promove a sessão. changeSessionId evita session fixation.
-		request.changeSessionId();
-		sessao.removeAttribute(ATTR_PRE_AUTH_USUARIO);
-		sessao.removeAttribute(ATTR_PRE_AUTH_ATE);
-
-		UsuarioPrincipal principal = new UsuarioPrincipal(u.getId(), u.getEmail(), u.getNome(), u.getPapel(),
-				u.getMatricula());
-		var autenticacao = UsernamePasswordAuthenticationToken.authenticated(principal, null,
-				List.of(new SimpleGrantedAuthority("ROLE_" + u.getPapel().name())));
-		SecurityContext contexto = SecurityContextHolder.getContextHolderStrategy().createEmptyContext();
-		contexto.setAuthentication(autenticacao);
-		SecurityContextHolder.getContextHolderStrategy().setContext(contexto);
-		contextRepository.saveContext(contexto, request, response);
-
 		u.setUltimoLogin(Instant.now());
 		usuarios.save(u);
 
-		Map<String, Object> corpo = new LinkedHashMap<>();
-		corpo.put("mensagem", "Autenticado com sucesso.");
-		corpo.put("usuario", principal);
-		return corpo;
+		eventos.loginSucesso(u.getEmail(), u.getPapel().name());
+		return montar(u, refreshTokens.emitir(u.getId()));
 	}
 
-	// ------------------------------------------------------------- reenviar
-	public Map<String, Object> reenviarCodigo(HttpServletRequest request) {
-		HttpSession sessao = request.getSession(false);
-		Usuario u = usuarioPreAutenticado(sessao);
-
-		long espera = codigos.segundosParaReenvio(u.getId());
-		if (espera > 0) {
-			throw new MuitasTentativasException("Aguarde " + espera + " segundos para solicitar um novo código.");
-		}
-		enviarCodigo(u);
-		sessao.setAttribute(ATTR_PRE_AUTH_ATE, System.currentTimeMillis() + codigos.getTtlSegundos() * 1000);
-		return respostaCodigoEnviado(u);
+	public TokenResponse refresh(String refreshToken) {
+		RefreshTokenService.Rotacao rotacao = refreshTokens.rotacionar(refreshToken);
+		Usuario u = usuarios.findById(rotacao.usuarioId())
+				.orElseThrow(() -> new NaoAutenticadoException("Sessão inválida. Faça login novamente."));
+		return montar(u, rotacao.novoToken());
 	}
 
-	// -------------------------------------------------------------- helpers
-	private Usuario usuarioPreAutenticado(HttpSession sessao) {
-		String msg = "Nenhum login em andamento ou sessão expirada. Faça login em POST /auth/login.";
-		if (sessao == null) {
-			throw new NaoAutenticadoException(msg);
+	/** Troca a senha (exige a senha atual) e encerra todas as sessões do usuário. */
+	public void alterarSenha(Long usuarioId, String senhaAtual, String novaSenha) {
+		Usuario u = usuarios.findById(usuarioId)
+				.orElseThrow(() -> new NaoAutenticadoException("Sessão inválida. Faça login novamente."));
+		if (!encoder.matches(senhaAtual, u.getSenhaHash())) {
+			throw new RequisicaoInvalidaException("A senha atual está incorreta.");
 		}
-		Object id = sessao.getAttribute(ATTR_PRE_AUTH_USUARIO);
-		Object ate = sessao.getAttribute(ATTR_PRE_AUTH_ATE);
-		if (!(id instanceof Long userId) || !(ate instanceof Long limite) || System.currentTimeMillis() > limite) {
-			sessao.invalidate();
-			throw new NaoAutenticadoException(msg);
+		if (encoder.matches(novaSenha, u.getSenhaHash())) {
+			throw new RequisicaoInvalidaException("A nova senha deve ser diferente da atual.");
 		}
-		return usuarios.findById(userId).orElseThrow(() -> new NaoAutenticadoException(msg));
+		u.setSenhaHash(encoder.encode(novaSenha));
+		usuarios.save(u);
+		refreshTokens.revogarTodosDoUsuario(u.getId());
+		eventos.senhaAlterada(u.getEmail(), u.getPapel().name());
 	}
 
-	private void enviarCodigo(Usuario u) {
-		String codigo = codigos.gerar(u.getId());
-		try {
-			email.enviarCodigo(u.getEmail(), u.getNome(), codigo, (int) (codigos.getTtlSegundos() / 60));
-		} catch (RuntimeException e) {
-			codigos.descartar(u.getId());
-			throw e;
-		}
+	public void logout(String refreshToken) {
+		refreshTokens.revogar(refreshToken);
 	}
 
-	private void registrarFalha(Usuario u) {
+	private TokenResponse montar(Usuario u, String refreshToken) {
+		return new TokenResponse(jwt.gerarAccessToken(u), refreshToken, "Bearer", jwt.getTtlSegundos(),
+				UsuarioResponse.de(u));
+	}
+
+	/** Registra a falha e devolve true se ela causou o bloqueio da conta. */
+	private boolean registrarFalha(Usuario u) {
+		boolean bloqueou = false;
 		int falhas = u.getTentativasFalhas() + 1;
 		if (falhas >= maxFalhas) {
 			u.setBloqueadoAte(Instant.now().plusSeconds(bloqueioMinutos * 60));
 			falhas = 0;
+			bloqueou = true;
 		}
 		u.setTentativasFalhas(falhas);
 		usuarios.save(u);
-	}
-
-	private Map<String, Object> respostaCodigoEnviado(Usuario u) {
-		Map<String, Object> corpo = new LinkedHashMap<>();
-		corpo.put("mensagem", "Senha correta. Enviamos um código de 6 dígitos para " + Mascara.email(u.getEmail()) + ".");
-		corpo.put("doisFatoresNecessario", true);
-		corpo.put("codigoExpiraEmSegundos", codigos.getTtlSegundos());
-		corpo.put("proximoPasso", "POST /auth/verificar-2fa com {\"codigo\":\"123456\"}");
-		return corpo;
+		return bloqueou;
 	}
 }

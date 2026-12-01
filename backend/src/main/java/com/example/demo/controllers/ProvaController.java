@@ -26,6 +26,7 @@ import com.example.demo.models.repository.Alunos;
 import com.example.demo.models.repository.Professores;
 import com.example.demo.models.repository.Provas;
 import com.example.demo.security.UsuarioPrincipal;
+import com.example.demo.services.EventoService;
 import com.example.demo.services.PermissaoService;
 
 import jakarta.validation.Valid;
@@ -44,8 +45,11 @@ public class ProvaController {
 	private final Professores professores;
 	private final Alunos alunos;
 	private final PermissaoService permissao;
+	private final EventoService eventos;
 
-	public ProvaController(Provas provas, Professores professores, Alunos alunos, PermissaoService permissao) {
+	public ProvaController(Provas provas, Professores professores, Alunos alunos, PermissaoService permissao,
+			EventoService eventos) {
+		this.eventos = eventos;
 		this.provas = provas;
 		this.professores = professores;
 		this.alunos = alunos;
@@ -75,7 +79,9 @@ public class ProvaController {
 		prova.setId(null);
 		prova.setAtivo(true);
 		resolverReferencias(prova, usuario);
-		return ResponseEntity.status(HttpStatus.CREATED).body(provas.save(prova));
+		Prova salva = provas.save(prova);
+		eventos.provaCriada(salva, usuario);
+		return ResponseEntity.status(HttpStatus.CREATED).body(salva);
 	}
 
 	@PutMapping({ "/{id}", "/{id}/" })
@@ -85,6 +91,7 @@ public class ProvaController {
 		permissao.exigirVerProva(usuario, provaExistente);
 		resolverReferencias(prova, usuario);
 
+		Double notaAnterior = provaExistente.getNota();
 		provaExistente.setDisciplina(prova.getDisciplina());
 		provaExistente.setNota(prova.getNota());
 		provaExistente.setAv(prova.getAv());
@@ -94,7 +101,9 @@ public class ProvaController {
 		provaExistente.setAluno(prova.getAluno());
 		provaExistente.setDataAplicacao(prova.getDataAplicacao());
 
-		return ResponseEntity.ok(provas.save(provaExistente));
+		Prova salva = provas.save(provaExistente);
+		eventos.provaAtualizada(salva, notaAnterior, usuario);
+		return ResponseEntity.ok(salva);
 	}
 
 	@DeleteMapping({ "/{id}", "/{id}/" })
@@ -102,6 +111,7 @@ public class ProvaController {
 		Prova prova = buscar(id);
 		permissao.exigirVerProva(usuario, prova);
 		provas.delete(prova);
+		eventos.provaExcluida(prova, usuario);
 		return ResponseEntity.noContent().build();
 	}
 

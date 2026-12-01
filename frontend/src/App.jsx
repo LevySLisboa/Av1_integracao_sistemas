@@ -1,27 +1,35 @@
 import { useEffect, useState } from 'react';
-import { Accordion, Box, Container, Loader, Paper, Center, Stack, Stepper, Text, Title } from '@mantine/core';
+import { Accordion, Box, Center, Container, Loader, Paper, Stack, Text, Title } from '@mantine/core';
 import { api } from './api.js';
 import EtapaSenha from './components/EtapaSenha.jsx';
-import EtapaCodigo from './components/EtapaCodigo.jsx';
 import Painel from './components/Painel.jsx';
 
-const PASSO = { senha: 0, codigo: 1, logado: 3 }; // 3 = todas as etapas concluídas
-
 export default function App() {
-  const [etapa, setEtapa] = useState('carregando'); // carregando | senha | codigo | logado
-  const [info2fa, setInfo2fa] = useState(null);
+  const [etapa, setEtapa] = useState('carregando'); // carregando | senha | logado
   const [usuario, setUsuario] = useState(null);
+  const [aviso, setAviso] = useState(null);
 
-  // Ao abrir (ou recarregar) a página, vê se já existe uma sessão autenticada.
   useEffect(() => {
+    // Se a sessão não puder mais ser renovada, volta para o login.
+    api.aoExpirar(() => {
+      setUsuario(null);
+      setEtapa('senha');
+    });
+    // Ao abrir (ou recarregar) a página, tenta recuperar a sessão com o refresh token salvo.
     api
-      .me()
+      .restaurar()
       .then((u) => {
-        setUsuario(u);
-        setEtapa('logado');
+        if (u) {
+          setUsuario(u);
+          setEtapa('logado');
+        } else {
+          setEtapa('senha');
+        }
       })
       .catch(() => setEtapa('senha'));
   }, []);
+
+  const largo = etapa === 'logado';
 
   return (
     <Box
@@ -29,24 +37,16 @@ export default function App() {
       py={{ base: 'md', sm: 48 }}
       style={{ background: 'light-dark(var(--mantine-color-tinta-0), var(--mantine-color-dark-8))' }}
     >
-      <Container size={etapa === 'logado' && usuario?.papel === 'ADMIN' ? 1100 : 560}>
+      <Container size={largo ? 1100 : 520}>
         <Stack gap="lg">
           <div>
             <Title order={1} size="h2">
               Sistema de Provas
             </Title>
             <Text c="dimmed" size="sm">
-              Entrada com senha e código de confirmação por email.
+              Alunos, professores e provas em um só lugar.
             </Text>
           </div>
-
-          {etapa !== 'carregando' && (
-            <Stepper active={PASSO[etapa]} size="xs" wrap={false} allowNextStepsSelect={false}>
-              <Stepper.Step label="Senha" />
-              <Stepper.Step label="Código" />
-              <Stepper.Step label="Acesso" />
-            </Stepper>
-          )}
 
           <Paper withBorder shadow="sm" p={{ base: 'md', sm: 'xl' }} radius="lg">
             {etapa === 'carregando' && (
@@ -56,16 +56,7 @@ export default function App() {
             )}
             {etapa === 'senha' && (
               <EtapaSenha
-                onSucesso={(resposta) => {
-                  setInfo2fa(resposta);
-                  setEtapa('codigo');
-                }}
-              />
-            )}
-            {etapa === 'codigo' && (
-              <EtapaCodigo
-                info={info2fa}
-                onVoltar={() => setEtapa('senha')}
+                aviso={aviso}
                 onSucesso={(u) => {
                   setUsuario(u);
                   setEtapa('logado');
@@ -79,26 +70,30 @@ export default function App() {
                   setUsuario(null);
                   setEtapa('senha');
                 }}
+                onSenhaAlterada={() => {
+                  setUsuario(null);
+                  setAviso('Senha alterada com sucesso. Entre com a nova senha.');
+                  setEtapa('senha');
+                }}
               />
             )}
           </Paper>
 
           <Accordion variant="contained" radius="md">
             <Accordion.Item value="fluxo">
-              <Accordion.Control>Como funciona o login</Accordion.Control>
+              <Accordion.Control>Como funciona o login (JWT)</Accordion.Control>
               <Accordion.Panel>
                 <Text size="sm">
-                  1. A página pede um token CSRF (<code>GET /auth/csrf</code>).
+                  1. <code>POST /auth/login</code> devolve um <b>access token</b> (JWT, 15 min) e um{' '}
+                  <b>refresh token</b>.
                   <br />
-                  2. Email e senha vão para <code>POST /auth/login</code>. Com a senha correta, o servidor cria uma
-                  sessão ainda sem acesso e envia o código por email.
+                  2. O access token fica só em memória e vai em cada chamada, no header{' '}
+                  <code>Authorization: Bearer …</code>.
                   <br />
-                  3. O código vai para <code>POST /auth/verificar-2fa</code>. Se estiver certo, a sessão passa a
-                  ter acesso.
+                  3. Quando ele expira (401), o front usa o refresh token em <code>POST /auth/refresh</code> e
+                  recebe um par novo. O refresh antigo é revogado.
                   <br />
-                  4. A cada requisição, o navegador envia o cookie de sessão (HttpOnly, que o JavaScript não lê).
-                  <br />
-                  5. <code>POST /auth/logout</code> destrói a sessão no servidor.
+                  4. <code>POST /auth/logout</code> revoga o refresh token.
                 </Text>
               </Accordion.Panel>
             </Accordion.Item>

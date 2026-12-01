@@ -4,11 +4,13 @@ import { api } from '../../api.js';
 import ErroAlert from '../ErroAlert.jsx';
 import { RECURSOS } from './config.js';
 import Recurso from './Recurso.jsx';
+import CalendarioModal from '../CalendarioModal.jsx';
 
 export default function Gerenciar() {
   const [dados, setDados] = useState({ alunos: [], professores: [], provas: [], usuarios: [] });
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState(null);
+  const [calendario, setCalendario] = useState(null);
 
   const carregar = useCallback(async () => {
     try {
@@ -51,9 +53,16 @@ export default function Gerenciar() {
       </Tabs.List>
       {Object.entries(RECURSOS).map(([chave, cfg]) => (
         <Tabs.Panel key={chave} value={chave} pt="md">
-          <Recurso cfg={cfg} lista={dados[chave]} contexto={dados} onMudou={carregar} />
+          <Recurso
+            cfg={cfg}
+            lista={dados[chave]}
+            contexto={dados}
+            onMudou={carregar}
+            acoes={chave === 'provas' ? [{ rotulo: 'Calendário', onClick: (r) => setCalendario(r.id) }] : []}
+          />
         </Tabs.Panel>
       ))}
+      <CalendarioModal provaId={calendario} onClose={() => setCalendario(null)} />
     </Tabs>
   );
 }

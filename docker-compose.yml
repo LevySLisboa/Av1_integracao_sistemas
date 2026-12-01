@@ -1,0 +1,125 @@
+# Sobe o projeto inteiro: banco + Kafka + API de provas + serviço de notificações + front.
+#   cp .env.example .env   (edite os valores)
+#   docker compose up --build
+# Front: http://localhost:5173   API de provas: http://localhost:8080   Notificações: http://localhost:8082
+# Kafka UI (opcional):  docker compose --profile ui up   ->  http://localhost:8081
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: provas
+      POSTGRES_USER: provas
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro   # cria o banco "notificacoes"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U provas -d provas"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      # INTERNAL: containers da rede do compose. EXTERNAL: sua máquina (serviços rodando fora do Docker)
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    ports:
+      - "9094:9094"
+    volumes:
+      - kafkadata:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list > /dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    profiles: ["ui"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    ports:
+      - "8081:8080"
+
+  # ---------- Sistema 1: API de provas (login JWT, alunos, professores, provas, BrasilAPI) ----------
+  backend:
+    build:
+      context: ./backend
+      dockerfile: DockerFile
+    depends_on:
+      db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      # kafka (padrão do compose) | http (entrega direto ao serviço de notificações) | none
+      EVENTOS_TRANSPORTE: ${EVENTOS_TRANSPORTE:-kafka}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      EVENTOS_HTTP_URL: http://notificacoes:8082
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY:?defina INTERNAL_API_KEY no .env}
+      DATABASE_URL: jdbc:postgresql://db:5432/provas
+      DATABASE_USER: provas
+      DATABASE_PASS: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?defina JWT_SECRET no .env}
+      CORS_ORIGINS: http://localhost:5173
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-admin@exemplo.com}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:?defina SEED_ADMIN_PASSWORD no .env}
+      SEED_PROFESSOR_EMAIL: ${SEED_PROFESSOR_EMAIL:-}
+      SEED_ALUNO_EMAIL: ${SEED_ALUNO_EMAIL:-}
+      SEED_USER_PASSWORD: ${SEED_USER_PASSWORD:-}
+    ports:
+      - "8080:8080"
+
+  # ---------- Sistema 2: serviço de notificações e auditoria (banco próprio) ----------
+  notificacoes:
+    build:
+      context: ./notificacoes-service
+    depends_on:
+      db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: jdbc:postgresql://db:5432/notificacoes
+      DATABASE_USER: provas
+      DATABASE_PASS: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}            # o mesmo da API: este serviço só valida o token
+      INTERNAL_API_KEY: ${INTERNAL_API_KEY}
+      CORS_ORIGINS: http://localhost:5173
+      KAFKA_ENABLED: "true"                # consome os tópicos (a entrada HTTP também fica ativa)
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    ports:
+      - "8082:8082"
+
+  # ---------- Front-end (React) ----------
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: http://localhost:8080
+        VITE_NOTIFICACOES_URL: http://localhost:8082
+    depends_on:
+      - backend
+      - notificacoes
+    ports:
+      - "5173:80"
+
+volumes:
+  pgdata:
+  kafkadata:

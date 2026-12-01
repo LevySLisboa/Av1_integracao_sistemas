@@ -1,39 +1,34 @@
 #!/usr/bin/env bash
-# Demonstra o fluxo completo: CSRF -> login (senha) -> 2FA (código do email) -> endpoints protegidos -> logout.
-# Uso:  BASE=https://api-kjea.onrender.com ./docs/exemplos-curl.sh email@exemplo.com 'SuaSenha#123'
-# Local: BASE=http://localhost:8080 (suba a API com COOKIE_SECURE=false)
+# Fluxo JWT completo: login -> rotas protegidas -> refresh -> logout.
+# Uso:  BASE=http://localhost:8080 ./docs/exemplos-curl.sh email@exemplo.com 'SuaSenha#123'
 set -euo pipefail
 
 BASE="${BASE:-http://localhost:8080}"
 EMAIL="${1:?informe o email}"
 SENHA="${2:?informe a senha}"
-JAR="$(mktemp)"
-trap 'rm -f "$JAR"' EXIT
+campo() { sed -E "s/.*\"$1\":\"([^\"]+)\".*/\1/"; }
 
-curl_api() { curl -s -c "$JAR" -b "$JAR" "$@"; echo; }
-xsrf()     { awk '$6=="XSRF-TOKEN"{print $7}' "$JAR" | tail -n1; }
+echo "1) Login: devolve access token (JWT) e refresh token"
+RESP=$(curl -s -X POST "$BASE/auth/login" -H "Content-Type: application/json" \
+  -d "{\"email\":\"$EMAIL\",\"senha\":\"$SENHA\"}")
+ACCESS=$(echo "$RESP" | campo accessToken)
+REFRESH=$(echo "$RESP" | campo refreshToken)
+if [[ "$ACCESS" == *"{"* ]]; then echo "Falha no login: $RESP"; exit 1; fi
+echo "   access token: ${ACCESS:0:30}...  (JWT: cabeçalho.dados.assinatura)"
 
-echo "1) Obtendo token CSRF"
-curl_api "$BASE/auth/csrf"
+AUTH=(-H "Authorization: Bearer $ACCESS")
+echo; echo "2) Quem sou eu?";            curl -s "${AUTH[@]}" "$BASE/auth/me"; echo
+echo; echo "3) Provas visíveis p/ mim";  curl -s "${AUTH[@]}" "$BASE/provas"; echo
+echo; echo "4) Sem token deve dar 401:"; curl -s -w "\nHTTP %{http_code}\n" "$BASE/provas"
 
-echo "2) Login (etapa 1: senha) -> o servidor envia o código por email"
-curl_api -X POST "$BASE/auth/login" \
-  -H "Content-Type: application/json" -H "X-XSRF-TOKEN: $(xsrf)" \
-  -d "{\"email\":\"$EMAIL\",\"senha\":\"$SENHA\"}"
+echo; echo "5) Renovar: troca o refresh token por um par novo (o antigo é revogado)"
+NOVO=$(curl -s -X POST "$BASE/auth/refresh" -H "Content-Type: application/json" -d "{\"refreshToken\":\"$REFRESH\"}")
+echo "$NOVO" | cut -c1-120
+REFRESH2=$(echo "$NOVO" | campo refreshToken)
 
-read -r -p "Digite o código de 6 dígitos recebido por email: " CODIGO
+echo; echo "6) Reusar o refresh antigo deve dar 401 (e derruba os tokens do usuário):"
+curl -s -w "\nHTTP %{http_code}\n" -X POST "$BASE/auth/refresh" -H "Content-Type: application/json" \
+  -d "{\"refreshToken\":\"$REFRESH\"}"
 
-echo "3) Verificação do 2º fator (etapa 2)"
-curl_api -X POST "$BASE/auth/verificar-2fa" \
-  -H "Content-Type: application/json" -H "X-XSRF-TOKEN: $(xsrf)" \
-  -d "{\"codigo\":\"$CODIGO\"}"
-
-echo "4) Quem sou eu?";            curl_api "$BASE/auth/me"
-echo "5) Provas visíveis p/ mim";  curl_api "$BASE/provas"
-echo "6) Alunos";                  curl_api "$BASE/alunos"
-
-echo "7) Logout"
-curl_api -X POST "$BASE/auth/logout" -H "X-XSRF-TOKEN: $(xsrf)"
-
-echo "8) Após logout, o acesso deve dar 401:"
-curl_api -w "HTTP %{http_code}\n" "$BASE/provas"
+echo; echo "7) Logout revoga o refresh token"
+curl -s -X POST "$BASE/auth/logout" -H "Content-Type: application/json" -d "{\"refreshToken\":\"$REFRESH2\"}"; echo
