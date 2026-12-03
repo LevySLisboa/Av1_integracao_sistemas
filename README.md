@@ -16,10 +16,10 @@ Projeto Final AV3 · Técnicas de Integração de Sistemas · UNIFOR
 
 | Componente | Link |
 |---|---|
-| 🖥 Front-end | https://SEU-FRONT.onrender.com |
-| ☕ API de Provas | https://SEU-BACKEND.onrender.com |
-| 🔔 Serviço de Notificações | https://SEU-NOTIFICACOES.onrender.com |
-| 📂 Repositório | https://github.com/SEU_USUARIO/SEU_REPO |
+| 🖥 Front-end | https://frontend-q3ff.onrender.com |
+| ☕ API de Provas | https://api-kjea.onrender.com |
+| 🔔 Serviço de Notificações | https://av1-integracao-sistemas.onrender.com |
+| 📂 Repositório | https://github.com/LevySLisboa/Av1_integracao_sistemas/tree/feature/av3 |
 
 > No plano gratuito do Render as instâncias dormem: a primeira chamada pode levar ~1 min. Veja [Aquecimento](#-aquecimento-antes-da-demonstração).
 
