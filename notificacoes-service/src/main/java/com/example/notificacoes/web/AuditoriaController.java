@@ -23,9 +23,13 @@ public class AuditoriaController {
 	}
 
 	@GetMapping({ "", "/" })
-	public List<AuditoriaResponse> listar(@RequestParam(defaultValue = "200") int limite) {
+	public List<AuditoriaResponse> listar(@RequestParam(defaultValue = "200") int limite,
+			@RequestParam(required = false) String tipo) {
 		int quantidade = Math.max(1, Math.min(limite, 500));
-		return repo.findAll(PageRequest.of(0, quantidade, Sort.by(Sort.Direction.DESC, "ocorridoEm"))).getContent()
-				.stream().map(AuditoriaResponse::de).toList();
+		var pagina = PageRequest.of(0, quantidade, Sort.by(Sort.Direction.DESC, "ocorridoEm", "id"));
+		var eventos = tipo == null || tipo.isBlank()
+				? repo.findAll(pagina).getContent()
+				: repo.findByTipo(tipo.strip(), pagina);
+		return eventos.stream().map(AuditoriaResponse::de).toList();
 	}
 }

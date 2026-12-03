@@ -215,7 +215,7 @@ As instâncias gratuitas dormem. Antes de apresentar, abra `https://SEU-NOTIFICA
 | POST | `/interno/eventos` | header `X-Internal-Key` (serviço-a-serviço) |
 | GET | `/notificacoes` | autenticado (só as do próprio usuário) |
 | POST | `/notificacoes/{id}/lida`, `/notificacoes/lidas` | autenticado |
-| GET | `/auditoria?limite=200` | ADMIN |
+| GET | `/auditoria?limite=200&tipo=PROVA_ATUALIZADA` | ADMIN (filtro `tipo` opcional) |
 
 ### Permissões (API)
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge, Button, Center, Group, Loader, Select, Table, Text, TextInput } from '@mantine/core';
 import { api } from '../../api.js';
 import ErroAlert from '../ErroAlert.jsx';
@@ -15,33 +15,32 @@ export default function Auditoria() {
   const [busca, setBusca] = useState('');
   const [tipo, setTipo] = useState(null);
 
-  const carregar = useCallback(async () => {
-    try {
-      setEventos(await api.listar('/auditoria?limite=200'));
-      setErro(null);
-    } catch (e) {
-      setErro(e);
-    }
-  }, []);
+  const [tipos, setTipos] = useState(() => Object.keys(COR).sort());
+  const [atualizacao, setAtualizacao] = useState(0);
 
   useEffect(() => {
-    carregar();
-  }, [carregar]);
+    let ativo = true;
+    const params = new URLSearchParams({ limite: '200' });
+    if (tipo) params.set('tipo', tipo);
 
-  const tipos = useMemo(() => [...new Set((eventos || []).map((e) => e.tipo))].sort(), [eventos]);
+    setEventos(null);
+    setErro(null);
+    api.listar(`/auditoria?${params}`).then((dados) => {
+      if (!ativo) return;
+      setEventos(dados);
+      setTipos((anteriores) => [...new Set([...anteriores, ...dados.map((evento) => evento.tipo)])].sort());
+    }).catch((e) => {
+      if (ativo) setErro(e);
+    });
+
+    return () => {
+      ativo = false;
+    };
+  }, [tipo, atualizacao]);
   const termo = busca.trim().toLowerCase();
   const visiveis = (eventos || []).filter(
-    (e) => (!tipo || e.tipo === tipo) && (!termo || `${e.ator} ${e.resumo}`.toLowerCase().includes(termo)),
+    (e) => !termo || `${e.ator} ${e.resumo}`.toLowerCase().includes(termo),
   );
-
-  if (erro) return <ErroAlert erro={erro} />;
-  if (!eventos) {
-    return (
-      <Center py="xl">
-        <Loader size="sm" />
-      </Center>
-    );
-  }
 
   return (
     <>
@@ -51,51 +50,61 @@ export default function Auditoria() {
           <Select size="xs" placeholder="Todos os tipos" aria-label="Tipo" data={tipos} value={tipo} onChange={setTipo} clearable w={190} />
         </Group>
         <Group gap="xs">
-          <Text size="sm" c="dimmed">
-            {visiveis.length} de {eventos.length} evento(s)
-          </Text>
-          <Button size="compact-xs" variant="light" onClick={carregar}>
+          {eventos && (
+            <Text size="sm" c="dimmed">
+              {visiveis.length} de {eventos.length} evento(s)
+            </Text>
+          )}
+          <Button size="compact-xs" variant="light" onClick={() => setAtualizacao((valor) => valor + 1)}>
             Atualizar
           </Button>
         </Group>
       </Group>
-      <Table.ScrollContainer minWidth={640}>
-        <Table striped highlightOnHover verticalSpacing="xs" fz="sm">
-          <Table.Thead>
-            <Table.Tr>
-              <Table.Th>Quando</Table.Th>
-              <Table.Th>Tipo</Table.Th>
-              <Table.Th>Ator</Table.Th>
-              <Table.Th>Resumo</Table.Th>
-            </Table.Tr>
-          </Table.Thead>
-          <Table.Tbody>
-            {visiveis.length === 0 && (
+      {erro && <ErroAlert erro={erro} />}
+      {!erro && !eventos && (
+        <Center py="xl">
+          <Loader size="sm" />
+        </Center>
+      )}
+      {eventos && (
+        <Table.ScrollContainer minWidth={640}>
+          <Table striped highlightOnHover verticalSpacing="xs" fz="sm">
+            <Table.Thead>
               <Table.Tr>
-                <Table.Td colSpan={4}>
-                  <Text size="sm" c="dimmed" ta="center">
-                    Nenhum evento.
-                  </Text>
-                </Table.Td>
+                <Table.Th>Quando</Table.Th>
+                <Table.Th>Tipo</Table.Th>
+                <Table.Th>Ator</Table.Th>
+                <Table.Th>Resumo</Table.Th>
               </Table.Tr>
-            )}
-            {visiveis.map((e) => (
-              <Table.Tr key={e.id}>
-                <Table.Td style={{ whiteSpace: 'nowrap' }}>
-                  {new Date(e.ocorridoEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' })}
-                </Table.Td>
-                <Table.Td>
-                  <Badge color={COR[e.tipo] || 'gray'} variant="light" size="sm">
-                    {e.tipo}
-                  </Badge>
-                </Table.Td>
-                <Table.Td>{e.ator}</Table.Td>
-                <Table.Td>{e.resumo}</Table.Td>
-              </Table.Tr>
-            ))}
-          </Table.Tbody>
-        </Table>
-      </Table.ScrollContainer>
+            </Table.Thead>
+            <Table.Tbody>
+              {visiveis.length === 0 && (
+                <Table.Tr>
+                  <Table.Td colSpan={4}>
+                    <Text size="sm" c="dimmed" ta="center">
+                      Nenhum evento.
+                    </Text>
+                  </Table.Td>
+                </Table.Tr>
+              )}
+              {visiveis.map((e) => (
+                <Table.Tr key={e.id}>
+                  <Table.Td style={{ whiteSpace: 'nowrap' }}>
+                    {new Date(e.ocorridoEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'medium' })}
+                  </Table.Td>
+                  <Table.Td>
+                    <Badge color={COR[e.tipo] || 'gray'} variant="light" size="sm">
+                      {e.tipo}
+                    </Badge>
+                  </Table.Td>
+                  <Table.Td>{e.ator}</Table.Td>
+                  <Table.Td>{e.resumo}</Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
+      )}
     </>
   );
 }
