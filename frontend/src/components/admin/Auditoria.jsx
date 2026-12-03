@@ -14,20 +14,20 @@ export default function Auditoria() {
   const [erro, setErro] = useState(null);
   const [busca, setBusca] = useState('');
   const [tipo, setTipo] = useState(null);
+  const [pagina, setPagina] = useState(0);
+  const [temProxima, setTemProxima] = useState(false);
 
   const [tipos, setTipos] = useState(() => Object.keys(COR).sort());
   const [atualizacao, setAtualizacao] = useState(0);
 
   useEffect(() => {
     let ativo = true;
-    const params = new URLSearchParams({ limite: '200' });
-    if (tipo) params.set('tipo', tipo);
-
     setEventos(null);
     setErro(null);
-    api.listar(`/auditoria?${params}`).then((dados) => {
+    api.listarAuditoria({ pagina, tipo }).then(({ eventos: dados, temProxima }) => {
       if (!ativo) return;
       setEventos(dados);
+      setTemProxima(temProxima);
       setTipos((anteriores) => [...new Set([...anteriores, ...dados.map((evento) => evento.tipo)])].sort());
     }).catch((e) => {
       if (ativo) setErro(e);
@@ -36,7 +36,7 @@ export default function Auditoria() {
     return () => {
       ativo = false;
     };
-  }, [tipo, atualizacao]);
+  }, [pagina, tipo, atualizacao]);
   const termo = busca.trim().toLowerCase();
   const visiveis = (eventos || []).filter(
     (e) => !termo || `${e.ator} ${e.resumo}`.toLowerCase().includes(termo),
@@ -46,8 +46,11 @@ export default function Auditoria() {
     <>
       <Group justify="space-between" mb="sm" wrap="wrap">
         <Group gap="xs">
-          <TextInput size="xs" placeholder="Buscar..." aria-label="Buscar" value={busca} onChange={(e) => setBusca(e.currentTarget.value)} w={200} />
-          <Select size="xs" placeholder="Todos os tipos" aria-label="Tipo" data={tipos} value={tipo} onChange={setTipo} clearable w={190} />
+          <TextInput size="xs" placeholder="Buscar nesta página" aria-label="Buscar nesta página" value={busca} onChange={(e) => setBusca(e.currentTarget.value)} w={200} />
+          <Select size="xs" placeholder="Todos os tipos" aria-label="Tipo" data={tipos} value={tipo} onChange={(novoTipo) => {
+            setTipo(novoTipo);
+            setPagina(0);
+          }} clearable w={190} />
         </Group>
         <Group gap="xs">
           {eventos && (
@@ -105,6 +108,17 @@ export default function Auditoria() {
           </Table>
         </Table.ScrollContainer>
       )}
+      <Group justify="flex-end" mt="sm">
+        <Button size="xs" variant="default" disabled={pagina === 0}
+          onClick={() => setPagina((valor) => Math.max(0, valor - 1))}>
+          Anterior
+        </Button>
+        <Text size="sm" aria-live="polite">Página {pagina + 1}</Text>
+        <Button size="xs" variant="default" disabled={!eventos || !temProxima}
+          onClick={() => setPagina((valor) => valor + 1)}>
+          Próxima
+        </Button>
+      </Group>
     </>
   );
 }

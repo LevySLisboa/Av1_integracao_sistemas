@@ -215,7 +215,9 @@ As instâncias gratuitas dormem. Antes de apresentar, abra `https://SEU-NOTIFICA
 | POST | `/interno/eventos` | header `X-Internal-Key` (serviço-a-serviço) |
 | GET | `/notificacoes` | autenticado (só as do próprio usuário) |
 | POST | `/notificacoes/{id}/lida`, `/notificacoes/lidas` | autenticado |
-| GET | `/auditoria?limite=200&tipo=PROVA_ATUALIZADA` | ADMIN (filtro `tipo` opcional) |
+| GET | `/auditoria?limite=200&tipo=PROVA_ATUALIZADA&pagina=0` | ADMIN (`tipo` e `pagina` opcionais) |
+
+A listagem de auditoria retorna um array de eventos. A primeira página é `pagina=0`. O cabeçalho `X-Has-Next-Page` indica se há mais resultados para o filtro aplicado.
 
 ### Permissões (API)
 

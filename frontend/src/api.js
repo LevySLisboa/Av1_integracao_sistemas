@@ -105,7 +105,7 @@ export async function bruto(path, { method = 'GET', body, semAuth = false, jaRen
       limparSessao();
       if (aoExpirarSessao) aoExpirarSessao();
     }
-    return { status: res.status, ok: res.ok, data: await lerCorpo(res) };
+    return { status: res.status, ok: res.ok, data: await lerCorpo(res), headers: res.headers };
   } catch {
     return {
       status: 0,
@@ -152,6 +152,16 @@ export const api = {
   me: () => chamar('/auth/me'),
   testar: (path) => bruto(path),
   listar: (path) => chamar(path),
+  listarAuditoria: async ({ pagina, tipo }) => {
+    const params = new URLSearchParams({ limite: '200', pagina: String(pagina) });
+    if (tipo) params.set('tipo', tipo);
+    const resposta = await bruto(`/auditoria?${params}`);
+    if (!resposta.ok) throw new ApiError(resposta.status, resposta.data);
+    return {
+      eventos: resposta.data,
+      temProxima: resposta.headers.get('X-Has-Next-Page') === 'true',
+    };
+  },
   criar: (path, body) => chamar(path, { method: 'POST', body }),
   editar: (path, body) => chamar(path, { method: 'PUT', body }),
   remover: (path) => chamar(path, { method: 'DELETE' }),

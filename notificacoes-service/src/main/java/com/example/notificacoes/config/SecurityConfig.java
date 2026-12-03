@@ -25,6 +25,7 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import com.example.notificacoes.security.JsonErro;
+import com.example.notificacoes.web.AuditoriaController;
 
 /** API stateless protegida por JWT (Bearer). O perfil vem da claim "papel" do token. */
 @Configuration
@@ -38,6 +39,7 @@ public class SecurityConfig {
 		cfg.setAllowedOrigins(Arrays.stream(origens.split(",")).map(String::trim).filter(o -> !o.isEmpty()).toList());
 		cfg.setAllowedMethods(List.of("GET", "POST", "OPTIONS"));
 		cfg.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept"));
+		cfg.setExposedHeaders(List.of(AuditoriaController.CABECALHO_PROXIMA_PAGINA));
 		cfg.setAllowCredentials(false);
 		cfg.setMaxAge(3600L);
 		UrlBasedCorsConfigurationSource fonte = new UrlBasedCorsConfigurationSource();
